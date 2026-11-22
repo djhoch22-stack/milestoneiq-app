@@ -2661,6 +2661,9 @@ function PlayerProfileModal({ player: player0, school: school0, allSchools = [],
   const [editName, setEditName] = useState(player.name);
   const [editBusy, setEditBusy] = useState(false);
   const [editErr, setEditErr] = useState("");
+  // Grad-year editor — resets when a different program's player is shown (multi-sport toggle).
+  const [gradYearInput, setGradYearInput] = useState(player.gradYear || "");
+  useEffect(() => { setGradYearInput(player.gradYear || ""); }, [activeId, player.name]);
 
   // Rename the player everywhere (season rows, rosters, records, awards). Renaming to an existing name
   // MERGES the two into one. Reload so the leaderboard/rank/active flag all reflect the rebuilt career.
@@ -2693,6 +2696,29 @@ function PlayerProfileModal({ player: player0, school: school0, allSchools = [],
       const newAthlete = { ...player, isActive: !isActive };
       onUpdate({ ...school, athletes: [...school.athletes, newAthlete] });
     }
+    onClose();
+  };
+
+  // Set/clear graduation year. Writes to this program's all_time_players.grad_year (drives the
+  // "Class of ____" display) and keeps any matching athletes-roster row in sync; persisted by the
+  // same change-detection upsert as the active toggle. Blank clears it.
+  const handleSaveGradYear = () => {
+    const raw = String(gradYearInput).trim();
+    let gy = null;
+    if (raw !== "") {
+      gy = Number(raw);
+      if (!Number.isInteger(gy) || gy < 1900 || gy > 2099) {
+        setEditErr("Enter a 4-digit graduation year (e.g. 2027), or leave blank to clear.");
+        return;
+      }
+    }
+    setEditErr("");
+    const nameLower = player.name.toLowerCase();
+    const updAll = (school.allTimeRoster || []).map(p =>
+      p.name.toLowerCase() === nameLower ? { ...p, gradYear: gy } : p);
+    const updAth = (school.athletes || []).map(a =>
+      a.name.toLowerCase() === nameLower ? { ...a, gradYear: gy } : a);
+    onUpdate({ ...school, allTimeRoster: updAll, athletes: updAth });
     onClose();
   };
 
@@ -2882,6 +2908,20 @@ function PlayerProfileModal({ player: player0, school: school0, allSchools = [],
               </div>
               <div style={{fontSize:11.5,color:"#6b7280",marginBottom:14}}>
                 Edit their seasons &amp; stats above. Renaming to a name that already exists merges the two players into one.
+              </div>
+              <div style={{display:"flex",gap:8,marginBottom:8,alignItems:"center",flexWrap:"wrap"}}>
+                <input type="number" value={gradYearInput} onChange={e=>setGradYearInput(e.target.value)} placeholder="Grad year"
+                  style={{width:130,padding:"9px 11px",border:"1px solid #d1d5db",borderRadius:8,fontSize:14,boxSizing:"border-box"}} />
+                <button onClick={handleSaveGradYear}
+                  disabled={editBusy || String(gradYearInput).trim()===String(player.gradYear||"").trim()}
+                  style={{padding:"9px 18px",borderRadius:8,border:"none",background:"#1a56db",color:"#fff",fontWeight:600,fontSize:13,whiteSpace:"nowrap",
+                    cursor:(editBusy||String(gradYearInput).trim()===String(player.gradYear||"").trim())?"default":"pointer",
+                    opacity:(editBusy||String(gradYearInput).trim()===String(player.gradYear||"").trim())?0.5:1}}>
+                  Save grad year
+                </button>
+              </div>
+              <div style={{fontSize:11.5,color:"#6b7280",marginBottom:14}}>
+                Shows as &ldquo;Class of ____&rdquo; for players without season history. Leave blank to clear.
               </div>
               {editErr && <div style={{fontSize:12,color:"#991b1b",marginBottom:12}}>⚠️ {editErr}</div>}
               <button onClick={handleDeletePlayer} disabled={editBusy}
