@@ -21,14 +21,15 @@ const json = (b: unknown, s = 200) =>
   new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
 const PROMPT = `You are extracting per-athlete season stats from a sports stat sheet (often a MaxPreps printout). Return ONLY valid JSON, no markdown, no commentary:
-{"athletes":[{"name":"Full Name","position":"Position or empty string","gradYear":2025,"number":12,"stats":{"Stat Name":numericValue}}]}
+{"athletes":[{"name":"Full Name","position":"Position or empty string","grade":"Fr|So|Jr|Sr or empty string","gradYear":null,"number":12,"stats":{"Stat Name":numericValue}}]}
 
 CRITICAL:
 - A document may contain MANY stat tables (especially football: Passing, Rushing, Receiving, Total Yards, Tackles, Sacks, Defensive, Returns, Kicking). The SAME column header ("Yds","TD","Att","Int","Yards") means DIFFERENT stats in different tables — you MUST qualify each value by the section it came from. Never merge two different "Yds" columns into one stat.
 - ONE object per athlete. A player appears in several tables; COMBINE all of their stats into that single object, matching the same athlete across tables by jersey number AND last name (e.g. "3 T. Steeves" in every table is the same player).
 - SKIP "Season Totals"/team-total rows. SKIP every rate/average/percentage column (Y/G, C/G, Avg, C%, T/G, S/G, Int/G, TD/G, QB Rate, "100+", "In 20", "TB", "FC") — keep cumulative counting totals, PLUS the eight "Lng" (longest) values mapped below as "Longest …" (single-game records, not totals; keep ONLY those eight "Longest …" values).
-- Numeric values only, with ONE exception: lacrosse "Penalty Time" is a mm:ss clock STRING like "19:42" (see the LACROSSE section). "number" = jersey number (integer) if shown, else null. Unknown grad year → ${new Date().getFullYear() + 2}.
-- ROSTER pages: some files are a team ROSTER (jersey #, FULL name, position, grade — NO game stats). Still return EVERY player on it: their FULL name exactly as written, their "number", "position", and an empty "stats":{}. The app uses these full names to replace abbreviated names ("T. Steeves") on the stat sheets — so ALWAYS extract a roster even though it has no stats.
+- Numeric values only, with ONE exception: lacrosse "Penalty Time" is a mm:ss clock STRING like "19:42" (see the LACROSSE section). "number" = jersey number (integer) if shown, else null.
+- GRADE / CLASS (ALL SPORTS): if a player's class is shown — a roster "Grade"/"Gr"/"Yr"/"Year"/"Class" column (9/10/11/12 or Fr/So/Jr/Sr), or a suffix after the name like "G. Gunnett (So)" — set "grade" to EXACTLY one of "Fr","So","Jr","Sr" and STRIP it from the name. If no class is shown for a player, set "grade" to "". Do NOT guess a grade. ALWAYS leave "gradYear" null — the app computes the graduation year from the grade plus the season.
+- ROSTER pages: some files are a team ROSTER (jersey #, FULL name, position, grade — NO game stats). Still return EVERY player on it: their FULL name exactly as written, their "number", "position", their "grade" from the roster's grade/class column (per the GRADE rule above), and an empty "stats":{}. The app uses these full names to replace abbreviated names ("T. Steeves") on the stat sheets, and the grade column to set each player's graduation year — so ALWAYS extract a roster even though it has no stats.
 
 FOOTBALL — use these EXACT stat names (the coach's set), mapping the column within each section:
 - Games Played (GP). Wins: read the team's OVERALL win total from the "Overall W-L" line near the top of the stat sheet (e.g. "Overall 4-5" → 4) and set "Wins" to that number for EVERY athlete on the sheet — there is no per-player wins column, so never leave Wins blank or guess.
@@ -59,7 +60,7 @@ BASEBALL — a MaxPreps printout has SEVERAL sections in this order: Batting (tw
 - FIELDING table: TC→"Total Chances", PO→"Put Outs", A→"Assists", DP→"Double Plays", TP→"Triple Plays"
 - PITCHING tables: W→"Pitcher Wins", APP→"Pitcher Appearances", GS→"Pitcher Games Started", CG→"Pitcher Complete Games", "SO"→"Pitcher Shut Outs", SV→"Pitcher Saves", NH→"No Hitters", PG→"Perfect Games", IP→"Innings Pitched" (keep the decimal exactly as printed — 36.2 means 36⅔ innings), ER→"Earned Runs", "K"→"Pitcher Strikeouts", BF→"Batters Faced", AB→"At Bats Pitcher", "#P"→"# of Pitches"
 - SAME-HEADER WARNING — qualify every value by the table it came from: "AB" in a Batting table = "At Bats", but "AB" in a Pitching table = "At Bats Pitcher". In a PITCHING table the H, R, BB, 2B, 3B, HR, HBP, SF, SH/B columns are what the pitcher ALLOWED — IGNORE them (only the Batting versions are kept) — EXCEPT ER, which you DO keep as "Earned Runs" (it computes ERA). In pitching, "SO" means shutouts (→"Pitcher Shut Outs"), NOT strikeouts — pitcher strikeouts are the "K" column. Take "PO" only from the Fielding table (the pitching "PO" is pickoffs — ignore it).
-- A player's name may carry a grade like "G. Gunnett (So)" — use the name WITHOUT the grade ("G. Gunnett"); if a season year is shown (e.g. "2025-26") set gradYear from the grade (Sr = the season's ending year, Jr +1, So +2, Fr +3).
+- A player's name may carry a grade like "G. Gunnett (So)" — use the name WITHOUT the grade ("G. Gunnett") and put that class in "grade" (per the GRADE rule above).
 
 BASKETBALL — a MaxPreps printout has SEVERAL sections in this order: "Game Stats", "Shooting", a 3PT/Free-Throw table, "Totals", and "Misc Totals". The SAME player (match by jersey # + last name) appears in every section — COMBINE them into one object. Read TOTALS only — never per-game or rate columns.
 - ⛔ IGNORE the ENTIRE "Game Stats" section. Every column in it (MPG, PPG, DEFR, OFFR, RPG, APG, SPG, BPG, TPG, PFPG) is a PER-GAME AVERAGE, not a total — using it produces wrong decimals like 0.6. Pull stats ONLY from the "Shooting", 3PT/FT, and "Totals" sections.
@@ -68,7 +69,7 @@ BASKETBALL — a MaxPreps printout has SEVERAL sections in this order: "Game Sta
 - "Shooting" section (header GP Min Pts FGM FGA FG% PPS AFG%): FGM→"Field Goals Made", FGA→"Field Goals Attempted" (ignore FG%, PPS, AFG%, Min).
 - 3PT/Free-Throw table (header GP Min Pts 3PM 3PA 3P% FTM FTA FT% 2FGM 2FGA 2FG%): 3PM→"Three Pointers Made", 3PA→"Three Pointers Attempted", FTM→"Free Throws Made", FTA→"Free Throws Attempted". IGNORE 2FGM/2FGA/2FG% (those are 2-pointers only — TOTAL field goals are the FGM/FGA from the Shooting section, NOT 2FGM+3PM).
 - IGNORE every percentage, per-game, and ratio column anywhere (FG%, 3P%, FT%, 2FG%, PPS, AFG%, MPG, PPG, RPG, APG, SPG, BPG, and the Misc-Totals ratios like Ast:TO). Counting TOTALS only — a "Made" total can NEVER exceed its "Attempted" total.
-- SKIP the "Season Totals" team row at the top of each section. A name may carry a grade like "J. Beijer (Jr)" — use the name without the grade; if a season year is shown set gradYear from the grade (Sr = season's ending year, Jr +1, So +2, Fr +3).
+- SKIP the "Season Totals" team row at the top of each section. A name may carry a grade like "J. Beijer (Jr)" — use the name without the grade and put that class in "grade" (per the GRADE rule above).
 
 SOCCER — a MaxPreps printout usually has a "Field Stats" table, a Shooting table, and (for keepers) Goaltending tables. Match the SAME player across tables by jersey # + last name and COMBINE into one object. Use these EXACT stat names; IGNORE every rate/average/percentage column (G/G, Asst/G, P/G, S/G, SOG/G, "SOG %", "Save %", GAA) and any column not listed here:
 - Games Played (GP). Wins: read the team's OVERALL win total from the "Overall" W-L-T line near the top (soccer records are Win-Loss-Tie, e.g. "Overall 12-4-1" → 12) and set "Wins" to that number for EVERY athlete — there is no per-player wins column, so never leave it blank or guess.
@@ -84,7 +85,7 @@ LACROSSE (boys and girls) — a MaxPreps printout has SEVERAL SEPARATE tables, u
 - "Draws" table (GIRLS only; GP DC DA DW D%): DC→"Draw Controls", DA→"Draw Attempts", DW→"Draws Won". IGNORE D%.
 - "Goaltending Stats" table (MIN GA GAA SOG SVs SV% SO): MIN→"Goalie Minutes", GA→"Goals Against", SVs→"Saves", SO→"Shutouts", and the SOG column HERE→"Shots on Goal Faced" (in the goaltending table "SOG" is shots the GOALIE faced — DIFFERENT from the shooter's "Shots on Goal" in the Scoring table; keep them as two separate stats). IGNORE GAA and SV%.
 - "Penalties" table (GP P PT): P→"Penalties". PT→"Penalty Time" — this is a CLOCK value like "19:42" (minutes:seconds), so return it EXACTLY as the string "19:42" (this is the ONE stat that is a STRING, not a number; do NOT convert it to a plain number).
-- A name may carry a grade like "C. Shpiz (So)" — use the name WITHOUT the grade; if a season year is shown set gradYear from the grade (Sr = season's ending year, Jr +1, So +2, Fr +3).
+- A name may carry a grade like "C. Shpiz (So)" — use the name WITHOUT the grade and put that class in "grade" (per the GRADE rule above).
 
 For other sports (volleyball, etc.) there is usually one table — use the exact stat names shown.
 Include every athlete and every stat you find. Omit zero/blank stats.`;
