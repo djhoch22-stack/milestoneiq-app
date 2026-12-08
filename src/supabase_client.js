@@ -286,6 +286,32 @@ export const recomputeCareerFromSeasons = async (programId) => {
   return { error };
 };
 
+// Fill in graduation years deciphered from a roster import (grade/class → grad year), on BOTH the
+// career roster (all_time_players) and the active roster (athletes). gradByLowerName maps
+// lower(player name) → grad year (int). ONLY sets rows whose grad_year is still null, so an imported
+// year never overwrites one a coach set by hand (or an earlier import). Case-insensitive by name — the
+// names come from the same reconciled rows the career rollup used, so they match the stored names.
+export const setImportedGradYears = async (programId, gradByLowerName) => {
+  if (!programId || !gradByLowerName || !Object.keys(gradByLowerName).length) return { data: { set: 0 } };
+  let set = 0;
+  for (const table of ['all_time_players', 'athletes']) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('id, name, grad_year')
+      .eq('program_id', programId)
+      .is('grad_year', null);
+    if (error) return { error };
+    for (const r of (data || [])) {
+      const gy = gradByLowerName[String(r.name || '').toLowerCase()];
+      if (gy == null) continue;
+      const { error: e2 } = await supabase.from(table).update({ grad_year: gy }).eq('id', r.id);
+      if (e2) return { error: e2 };
+      set++;
+    }
+  }
+  return { data: { set } };
+};
+
 // ── Per-game box scores (player_games) ───────────────────────────────────────
 // Each box score is ONE game, keyed by its own UUID. Save = delete that game's rows then insert, so
 // re-dropping the same file replaces it (idempotent — never double-counts). rows: [{ player_name, jersey, stats }].
@@ -356,6 +382,30 @@ export const getPlayerSeasonsForSeason = async (programId, season) => {
     .eq('program_id', programId)
     .eq('season', season);
   return { data: data || [], error };
+};
+
+// Distinct seasons a program has imported stats for, newest first, with a player-row count each —
+// feeds the "Delete a season" picker (undo a bad import).
+export const listImportedSeasons = async (programId) => {
+  const { data, error } = await supabase
+    .from('player_seasons')
+    .select('season')
+    .eq('program_id', programId);
+  if (error) return { error };
+  const counts = {};
+  for (const r of (data || [])) counts[r.season] = (counts[r.season] || 0) + 1;
+  const seasons = Object.entries(counts)
+    .map(([season, rows]) => ({ season, rows }))
+    .sort((a, b) => String(b.season).localeCompare(String(a.season))); // "2026-2027" first
+  return { data: seasons };
+};
+
+// Delete every player-season row for one program+season, rebuild career totals, and clean up players
+// left with no seasons (the SECURITY INVOKER RPC enforces RLS — a coach can only touch their own program).
+// Returns the number of player-season rows removed. This is the "undo my last import" / delete-a-season path.
+export const deleteProgramSeason = async (programId, season) => {
+  const { data, error } = await supabase.rpc('delete_program_season', { p_program: programId, p_season: season });
+  return { data, error };
 };
 
 // EVERY season row for a program (all players, all seasons) — used to compute
