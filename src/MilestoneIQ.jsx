@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { signOut, createProgram, seedDCPrograms, getMembers, updateMemberRole, removeMember, inviteMember, deleteMyAccount, updateProfile, getProgramOrder, deleteProgram, getPendingInvites, cancelInvite, getProgramCoaches, addProgramCoach, removeProgramCoach, sendAlerts, changePassword, sendInviteEmail, listPromoCodes, createPromoCode, setPromoActive, getPlayerSeasons as fetchPlayerSeasons, savePlayerSeason, deletePlayerSeason, replacePlayerSeasons, recomputeCareerFromSeasons, savePlayerGames, recomputeSeasonFromGames, getPlayerGames, replacePlayerSeasonRowsForSeason, getPlayerSeasonsForSeason, getAllPlayerSeasons, getAwards, withDerivedStats, saveAward, deleteAward, extractPdfStats, renamePlayer, deletePlayer, getReferralStats, supportChat } from "./supabase_client";
+import { signOut, createProgram, seedDCPrograms, getMembers, updateMemberRole, removeMember, inviteMember, deleteMyAccount, updateProfile, getProgramOrder, deleteProgram, getPendingInvites, cancelInvite, getProgramCoaches, addProgramCoach, removeProgramCoach, sendAlerts, changePassword, sendInviteEmail, listPromoCodes, createPromoCode, setPromoActive, getPlayerSeasons as fetchPlayerSeasons, savePlayerSeason, deletePlayerSeason, replacePlayerSeasons, recomputeCareerFromSeasons, savePlayerGames, recomputeSeasonFromGames, getPlayerGames, replacePlayerSeasonRowsForSeason, getPlayerSeasonsForSeason, getAllPlayerSeasons, getAwards, withDerivedStats, saveAward, deleteAward, extractPdfStats, renamePlayer, deletePlayer, getReferralStats, supportChat, setImportedGradYears, listImportedSeasons, deleteProgramSeason } from "./supabase_client";
 import { SEED_SCHOOLS } from './seedData';
 import { ChoosePlan } from './Auth';
 import useIsMobile from './useIsMobile';
@@ -3072,6 +3072,47 @@ function seasonFromFilename(name) {
   let b = m[2]; if (b.length === 2) b = m[1].slice(0, 2) + b;
   return `${m[1]}-${b}`;
 }
+// The ENDING (spring) year of a season string: "2026-2027"→2027, "2025-26"→2026, "2026"→2026.
+function seasonEndYear(season) {
+  const s = String(season || "").trim();
+  const m = s.match(/(\d{4})\s*[-–]\s*(\d{2,4})/);
+  if (m) { let b = m[2]; if (b.length === 2) b = m[1].slice(0, 2) + b; return Number(b); }
+  const y = s.match(/\d{4}/); return y ? Number(y[0]) : null;
+}
+// Grade/class → a grade number. Accepts "Fr/So/Jr/Sr", "Freshman"…, or "9/10/11/12".
+const GRADE_TO_NUM = { fr: 9, fresh: 9, freshman: 9, "9": 9, "9th": 9, so: 10, soph: 10, sophomore: 10, "10": 10, "10th": 10, jr: 11, junior: 11, "11": 11, "11th": 11, sr: 12, senior: 12, "12": 12, "12th": 12 };
+function gradeToNum(grade) {
+  if (grade == null) return null;
+  const k = String(grade).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return GRADE_TO_NUM[k] != null ? GRADE_TO_NUM[k] : null;
+}
+// Decipher a graduation year from a roster's grade/class + the season being imported. Sport-independent:
+// grad year tracks the academic year, so gradYear = season's ending year + (12 − grade). A senior in
+// 2026-2027 → 2027, junior → 2028, sophomore → 2029, freshman → 2030.
+function gradYearFromGrade(grade, season) {
+  const g = gradeToNum(grade), end = seasonEndYear(season);
+  if (g == null || end == null) return null;
+  const gy = end + (12 - g);
+  return (gy >= 1900 && gy <= 2099) ? gy : null;
+}
+// Counting stats that CAN legitimately be fractional — the "looks like per-game averages" guard ignores
+// them (football sacks 3.5, baseball innings 36.2, flag-football yards-lost decimals). TIME_STATS are
+// stored as whole seconds, so they're excluded too.
+const FRACTIONAL_OK_STATS = new Set(["Sacks", "Sack Yards Lost", "Innings Pitched", "Flag Pull Yards Lost"]);
+// Detect a PER-GAME AVERAGES upload masquerading as season totals (the #1 import mistake: grabbing Hudl's
+// "Per Game" export instead of "Totals"). Counting stats should be whole numbers; a sheet full of
+// fractions is averages. Returns the count + a few examples so the UI can warn BEFORE anything is written.
+function detectAverageStats(rows) {
+  let frac = 0, total = 0; const examples = [];
+  for (const p of (rows || [])) for (const [k, v] of Object.entries(p.stats || {})) {
+    if (FRACTIONAL_OK_STATS.has(k) || TIME_STATS.has(k)) continue;
+    const n = Number(v);
+    if (!Number.isFinite(n)) continue;
+    total++;
+    if (!Number.isInteger(n)) { frac++; if (examples.length < 3) examples.push(`${p.player_name} — ${k}: ${v}`); }
+  }
+  return { frac, total, examples, suspicious: frac >= 3 && total > 0 && (frac / total) >= 0.25 };
+}
 // MaxPreps / sheet abbreviations → the app's stat names. Per-game averages, percentages,
 // height, fouls, turnovers, and the 2-pt-only splits are dropped (the app tracks totals).
 // Source-export column aliases (MaxPreps / GameChanger / Hudl) → canonical RaftersIQ stat names. SPORT-AWARE
@@ -3381,9 +3422,10 @@ function reconcileSeasonAthletes(athletes) {
   const groups = {};
   const numbered = {}; // `${last}|${init}` -> Set(group keys that carry a number)
   const add = (key, a) => {
-    if (!groups[key]) groups[key] = { player_name: a.name, stats: { ...a.stats } };
+    if (!groups[key]) groups[key] = { player_name: a.name, stats: { ...a.stats }, gradYear: a.gradYear ?? null };
     else {
       Object.assign(groups[key].stats, a.stats);
+      if (groups[key].gradYear == null && a.gradYear != null) groups[key].gradYear = a.gradYear;
       if (fullerSeasonName(a.name, groups[key].player_name)) groups[key].player_name = a.name;
     }
   };
@@ -3414,10 +3456,11 @@ function reconcileSeasonAthletes(athletes) {
     for (const k of keys) {
       if (k === target || isFullName(k)) continue;
       Object.assign(groups[target].stats, groups[k].stats);
+      if (groups[target].gradYear == null && groups[k].gradYear != null) groups[target].gradYear = groups[k].gradYear;
       delete groups[k];
     }
   }
-  return Object.values(groups).map((g) => ({ player_name: g.player_name, stats: g.stats }));
+  return Object.values(groups).map((g) => ({ player_name: g.player_name, stats: g.stats, gradYear: g.gradYear ?? null }));
 }
 // Merge freshly-extracted season rows INTO the rows already stored for that season. New stats win on
 // conflict; any stored stat the upload didn't include is KEPT, and players only in storage are KEPT —
@@ -3442,12 +3485,12 @@ function mergeSeasonIntoExisting(fresh, existing) {
     if (match && !used.has(match)) {
       used.add(match);
       const name = fullerSeasonName(f.player_name, match.player_name) ? f.player_name : match.player_name;
-      out.push({ player_name: name, stats: { ...(match.stats || {}), ...(f.stats || {}) } }); // stored = base, new wins
+      out.push({ player_name: name, stats: { ...(match.stats || {}), ...(f.stats || {}) }, gradYear: f.gradYear ?? null }); // stored = base, new wins
     } else {
-      out.push({ player_name: f.player_name, stats: { ...(f.stats || {}) } });
+      out.push({ player_name: f.player_name, stats: { ...(f.stats || {}) }, gradYear: f.gradYear ?? null });
     }
   }
-  for (const e of (existing || [])) if (!used.has(e)) out.push({ player_name: e.player_name, stats: { ...(e.stats || {}) } });
+  for (const e of (existing || [])) if (!used.has(e)) out.push({ player_name: e.player_name, stats: { ...(e.stats || {}) }, gradYear: null });
   return out;
 }
 // Resolve an abbreviated stat-sheet name ("T. Kastens") to a player who ALREADY exists in the program
@@ -3481,8 +3524,9 @@ function dedupeFreshByName(fresh) {
     if (byName.has(k)) {
       const cur = byName.get(k);
       cur.stats = { ...cur.stats, ...f.stats };
+      if (cur.gradYear == null && f.gradYear != null) cur.gradYear = f.gradYear;
       if (fullerSeasonName(f.player_name, cur.player_name)) cur.player_name = f.player_name;
-    } else byName.set(k, { player_name: f.player_name, stats: { ...(f.stats || {}) } });
+    } else byName.set(k, { player_name: f.player_name, stats: { ...(f.stats || {}) }, gradYear: f.gradYear ?? null });
   }
   return [...byName.values()];
 }
@@ -3556,6 +3600,65 @@ function MergePlayersModal({ school, roster = [], onClose }) {
           <button onClick={doMerge} disabled={!canMerge || busy}
             style={{ background: "#1a56db", color: "#fff", border: "none", borderRadius: 8, padding: "9px 18px", fontSize: 14, fontWeight: 600, cursor: (!canMerge || busy) ? "default" : "pointer", opacity: (!canMerge || busy) ? 0.5 : 1 }}>
             {busy ? "Merging…" : "Merge players"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+// Delete one imported season's stats — the self-serve "undo a bad import". Lists the program's seasons,
+// deletes the one the coach picks (via the delete_program_season RPC), then rebuilds career totals.
+// Current-roster players stay on the roster with stats cleared; a purely-historical season's players are
+// removed only if they appear nowhere else. Other seasons are untouched.
+function DeleteSeasonModal({ school, onClose }) {
+  const [seasons, setSeasons] = useState(null); // null = still loading
+  const [sel, setSel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const { data, error } = await listImportedSeasons(school.id);
+      if (!live) return;
+      if (error) { setErr(error.message || String(error)); setSeasons([]); }
+      else setSeasons(data || []);
+    })();
+    return () => { live = false; };
+  }, [school.id]);
+  const selRow = (seasons || []).find((s) => s.season === sel);
+  const doDelete = async () => {
+    if (!sel) return;
+    if (!window.confirm(`Delete the ${sel} season for ${school.name || "this program"}?\n\nThis permanently removes ${selRow ? selRow.rows + " " : ""}player-season row${selRow && selRow.rows === 1 ? "" : "s"} and rebuilds career totals. This cannot be undone.`)) return;
+    setBusy(true); setErr("");
+    const { error } = await deleteProgramSeason(school.id, sel);
+    if (error) { setBusy(false); setErr(error.message || String(error)); return; }
+    window.location.reload(); // refresh so every tab reflects the removal
+  };
+  const selStyle = { width: "100%", padding: "9px 11px", border: "1px solid #d1d5db", borderRadius: 8, fontSize: 14, boxSizing: "border-box", background: "#fff", marginTop: 4 };
+  return (
+    <div onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ background: "#fff", borderRadius: 14, padding: 24, width: "100%", maxWidth: 440, maxHeight: "90vh", overflowY: "auto" }}>
+        <div style={{ fontSize: 18, fontWeight: 700, color: "#111", marginBottom: 4 }}>Delete a season's stats</div>
+        <div style={{ fontSize: 13, color: "#6b7280", marginBottom: 18 }}>Undo an import that came in wrong. This removes every player-stat row for the season you pick and rebuilds career totals. Current-roster players stay on the roster (stats cleared); every other season is left alone.</div>
+        {seasons === null ? (
+          <div style={{ fontSize: 13, color: "#6b7280", padding: "10px 0 16px" }}>Loading seasons…</div>
+        ) : seasons.length === 0 ? (
+          <div style={{ fontSize: 13, color: "#6b7280", padding: "10px 0 16px" }}>No imported seasons to delete yet.</div>
+        ) : (
+          <label style={{ fontSize: 12, fontWeight: 600, color: "#374151" }}>Season to delete
+            <select value={sel} onChange={(e) => setSel(e.target.value)} style={{ ...selStyle, marginBottom: 14 }}>
+              <option value="">Select a season…</option>
+              {seasons.map((s) => <option key={s.season} value={s.season}>{s.season} — {s.rows} player{s.rows === 1 ? "" : "s"}</option>)}
+            </select>
+          </label>
+        )}
+        {err && <div style={{ fontSize: 12, color: "#991b1b", marginBottom: 12 }}>⚠️ {err}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 6 }}>
+          <button onClick={onClose} style={{ background: "#f3f4f6", color: "#374151", border: "1px solid #e5e7eb", borderRadius: 8, padding: "9px 18px", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
+          <button onClick={doDelete} disabled={!sel || busy}
+            style={{ background: "#991b1b", color: "#fff", border: "none", borderRadius: 8, padding: "9px 18px", fontSize: 14, fontWeight: 600, cursor: (!sel || busy) ? "default" : "pointer", opacity: (!sel || busy) ? 0.5 : 1 }}>
+            {busy ? "Deleting…" : "Delete season"}
           </button>
         </div>
       </div>
@@ -3770,6 +3873,7 @@ function ImportSeasons({ school, roster = [] }) {
   const [msg, setMsg] = useState("");
   const [showMerge, setShowMerge] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [showDelete, setShowDelete] = useState(false);
   const onFiles = async (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
@@ -3878,7 +3982,12 @@ function ImportSeasons({ school, roster = [] }) {
             // to the coach's stat set BEFORE the valid-set filter, so they aren't dropped.
             const _raw = a.stats || {}; const _norm = {};
             for (const _k in _raw) _norm[fixFbStat(school.sport, _k)] = _raw[_k];
-            arr.push({ name, number, stats: remapSeasonStats(_norm, seasonValid, school.sport) });
+            // Graduation year from the roster's grade/class (Fr/So/Jr/Sr) + THIS file's season — all sports.
+            // Prefer the grade we can compute deterministically against the known season; fall back to any
+            // explicit year the extractor returned.
+            const gy = gradYearFromGrade(a.grade, season)
+              ?? ((Number.isInteger(a.gradYear) && a.gradYear >= 1900 && a.gradYear <= 2099) ? a.gradYear : null);
+            arr.push({ name, number, stats: remapSeasonStats(_norm, seasonValid, school.sport), gradYear: gy });
           }
         }
         // One-season flat exports: GameChanger/softball sectioned CSVs go through the section-aware parser
@@ -3915,17 +4024,19 @@ function ImportSeasons({ school, roster = [] }) {
           // Hudl basketball: "PF" = Points For (points), with a separate "FOUL" column → map PF→Points only
           // when BOTH are present (else PF = personal fouls). Mirrors the career importer's rule.
           const hudlPF = hdr.some((h) => /^pf$/i.test(String(h).trim())) && hdr.some((h) => /^fouls?$/i.test(String(h).trim()));
+          const gradeIdx = hdr.findIndex((h) => /^(grade|gr|yr|class|cl)$/i.test(String(h).trim())); // a class/grade column, if the export has one
           for (const vals of rows.slice(hIdx + 1)) {
             const name = String((nameIdx >= 0 ? vals[nameIdx] : vals[0]) || "").trim();
             if (isImportJunkName(name)) continue; // skip "#"/jersey/Totals junk rows
             const number = (numIdx >= 0 && String(vals[numIdx] || "").trim() !== "") ? String(vals[numIdx]).trim() : null;
             const raw = {};
             hdr.forEach((h, i) => {
-              if (i === nameIdx || i === numIdx || !h) return;
+              if (i === nameIdx || i === numIdx || i === gradeIdx || !h) return;
               const v = vals[i]; if (v === "" || v == null) return;
               const vs = String(v).trim(); const n = Number(vs.replace(/,/g, "")); if (!isNaN(n)) raw[(hudlPF && /^pf$/i.test(String(h).trim())) ? "Points" : h] = n; else if (/^\d{1,3}:\d{2}$/.test(vs)) raw[h] = vs; // numbers strip "1,198"; keep mm:ss (Penalty Time) for the alias→parseClock step
             });
-            arr.push({ name, number, stats: remapSeasonStats(raw, seasonValid, school.sport) });
+            const gy = gradeIdx >= 0 ? gradYearFromGrade(vals[gradeIdx], season) : null;
+            arr.push({ name, number, stats: remapSeasonStats(raw, seasonValid, school.sport), gradYear: gy });
           }
         }
         const seasons = Object.keys(rawBySeason);
@@ -3942,11 +4053,13 @@ function ImportSeasons({ school, roster = [] }) {
         const allUploadNames = [...new Set(Object.values(rawBySeason).flat().map((a) => a.name).filter(Boolean))];
         const bySeason = {};
         const noNewStats = []; // seasons this upload added no new stats to (just names) — for the notice
+        const allFresh = []; // every freshly-parsed row (pre-merge) — feeds the per-game-averages guard below
         for (const s of seasons) {
           // Resolve against the program AND every name in this whole upload, then dedupe — so the roster's
           // full name lands on the player even if reconcile couldn't pair it by jersey or the roster parsed
           // into a different season bucket, and a player is never written twice. Order-independent.
           const fresh = dedupeFreshByName(resolveNamesAgainstProgram(reconcileSeasonAthletes(rawBySeason[s]), [...programNames, ...allUploadNames]));
+          allFresh.push(...fresh);
           // MERGE into what's already stored for the season (never blind-replace). New stats win on
           // conflict; any stored stat or player the upload didn't include is KEPT — so a roster-only or
           // failed-stat upload can't erase a season; empty new stats just leave the stored ones intact.
@@ -3963,6 +4076,19 @@ function ImportSeasons({ school, roster = [] }) {
           if (teamWins > 0) for (const p of merged) p.stats.Wins = teamWins;
           bySeason[s] = merged;
         }
+        // Guard: a sheet full of fractional counting stats is almost always a PER-GAME AVERAGES export
+        // (e.g. Hudl "Per Game" instead of "Totals"). Catch it BEFORE writing — the #1 import mistake.
+        const avg = detectAverageStats(allFresh);
+        if (avg.suspicious && !window.confirm(
+          `⚠️ These look like PER-GAME AVERAGES, not season totals.\n\n` +
+          `${avg.frac} values are fractions (e.g. ${avg.examples.join("; ")}).\n\n` +
+          `Season totals should be whole numbers. If you exported "Per Game" / "Averages" (Hudl or MaxPreps), ` +
+          `re-download the "Totals" / "Whole Match Totals" export and import that instead.\n\n` +
+          `Import these numbers anyway?`
+        )) {
+          setBusy(false); setMsg("Import canceled — looks like per-game averages. Re-export as season TOTALS and try again.");
+          return;
+        }
         const summary = seasons.map((s) => `${bySeason[s].length} players for ${s}`).join(", ");
         if (!window.confirm(`Import ${summary}?\n\nThis MERGES into those season(s) for ${school.name || "this program"} — new stats update existing ones, nothing is dropped, and every other season is left alone.`)) {
           setBusy(false); setMsg(""); return;
@@ -3976,11 +4102,23 @@ function ImportSeasons({ school, roster = [] }) {
         // Roll the imported season(s) up into career totals so the players appear on the
         // Overview / Athletes / All-Time / Records / Milestones tabs (the .xlsx path already did this).
         await recomputeCareerFromSeasons(school.id);
+        // Decipher graduation years from the roster's grade/class column (all sports) and fill them in on the
+        // career + active rosters. Most-recent season wins; only players with NO grad year yet are set, so a
+        // coach's manual edit (or an earlier import) is never overwritten.
+        const gradByName = {};
+        for (const s of seasons.slice().sort()) for (const p of (bySeason[s] || [])) {
+          if (p.gradYear != null) gradByName[String(p.player_name || "").toLowerCase()] = p.gradYear;
+        }
+        let gradSet = 0;
+        if (Object.keys(gradByName).length) {
+          const gr = await setImportedGradYears(school.id, gradByName);
+          if (!gr.error) gradSet = (gr.data && gr.data.set) || 0;
+        }
         setBusy(false);
         // Flag players that came in with initials-only names (no full-name source matched) so the coach
         // knows to upload that season's roster alongside the stats — that's what leaves abbreviated names.
         const abbrevNames = [...new Set(seasons.flatMap(s => (bySeason[s] || []).map(p => p.player_name)).filter(n => /^[A-Za-z]\.?\s/.test(n || "")))];
-        setMsg(`✓ Imported ${total} player-season rows & updated career totals${noNewStats.length ? ` (no new stats read for ${noNewStats.join(", ")} — existing stats kept)` : ""}${errs.length ? ` — ${errs.length} file issue${errs.length > 1 ? "s" : ""}: ${errs[0]}` : ""}${abbrevNames.length ? ` — ⚠️ ${abbrevNames.length} player(s) imported with INITIALS ONLY (${abbrevNames.slice(0, 3).join(", ")}${abbrevNames.length > 3 ? "…" : ""}); upload that season's ROSTER together with the stat sheet to get full names` : ""} — refreshing…`);
+        setMsg(`✓ Imported ${total} player-season rows & updated career totals${gradSet ? ` · graduation year set for ${gradSet} player${gradSet > 1 ? "s" : ""}` : ""}${noNewStats.length ? ` (no new stats read for ${noNewStats.join(", ")} — existing stats kept)` : ""}${errs.length ? ` — ${errs.length} file issue${errs.length > 1 ? "s" : ""}: ${errs[0]}` : ""}${abbrevNames.length ? ` — ⚠️ ${abbrevNames.length} player(s) imported with INITIALS ONLY (${abbrevNames.slice(0, 3).join(", ")}${abbrevNames.length > 3 ? "…" : ""}); upload that season's ROSTER together with the stat sheet to get full names` : ""} — refreshing…`);
         setTimeout(() => window.location.reload(), (abbrevNames.length || errs.length) ? 4500 : 1600); // auto-refresh so imported stats appear; linger if there's a warning to read
         return;
       }
@@ -4059,10 +4197,14 @@ function ImportSeasons({ school, roster = [] }) {
       {(roster || []).length >= 2 && (
         <button onClick={() => setShowMerge(true)} disabled={busy} style={{ background: "#fff", color: "#374151", border: "1px solid #d1d5db", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 600, cursor: busy ? "default" : "pointer", whiteSpace: "nowrap" }}>🔗 Merge players</button>
       )}
-      {msg && <span style={{ fontSize: 12, color: msg.indexOf("✓") === 0 ? "#166534" : ((msg.indexOf("fail") >= 0 || msg.indexOf("error") >= 0) ? "#991b1b" : "#6b7280") }}>{msg}</span>}
+      {school && school.id && (
+        <button onClick={() => setShowDelete(true)} disabled={busy} style={{ background: "#fff", color: "#991b1b", border: "1px solid #fca5a5", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 600, cursor: busy ? "default" : "pointer", whiteSpace: "nowrap" }}>🗑 Delete a season</button>
+      )}
+      {msg && <span style={{ fontSize: 12, color: msg.indexOf("✓") === 0 ? "#166534" : ((msg.indexOf("fail") >= 0 || msg.indexOf("error") >= 0 || msg.indexOf("canceled") >= 0) ? "#991b1b" : "#6b7280") }}>{msg}</span>}
     </div>
     {showMerge && <MergePlayersModal school={school} roster={roster} onClose={() => setShowMerge(false)} />}
     {showHelp && <ImportHelpModal sport={school.sport} onClose={() => setShowHelp(false)} />}
+    {showDelete && <DeleteSeasonModal school={school} onClose={() => setShowDelete(false)} />}
     </>
   );
 }
