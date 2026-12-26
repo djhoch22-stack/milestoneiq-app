@@ -261,22 +261,10 @@ export const deletePlayerSeason = async (id) => {
   const { error } = await supabase.from('player_seasons').delete().eq('id', id);
   return { error };
 };
-// Bulk import: replace ALL of a program's season rows with `rows` (source-of-truth import).
-export const replacePlayerSeasons = async (programId, rows) => {
-  const del = await supabase.from('player_seasons').delete().eq('program_id', programId);
-  if (del.error) return { error: del.error };
-  let inserted = 0;
-  for (let i = 0; i < rows.length; i += 500) {
-    const chunk = rows.slice(i, i + 500).map((r) => ({
-      program_id: programId, player_name: r.player_name, season: r.season, stats: r.stats || {},
-    }));
-    if (!chunk.length) continue;
-    const { error } = await supabase.from('player_seasons').insert(chunk);
-    if (error) return { error };
-    inserted += chunk.length;
-  }
-  return { data: { inserted } };
-};
+// (Removed) replacePlayerSeasons — it deleted EVERY season's player rows for the whole program, then
+// inserted only what was in the file. A partial upload (a coach adding old seasons one workbook at a time)
+// therefore erased every season but the one just added. Season imports now go through
+// replacePlayerSeasonRowsForSeason (per-season, additive) for every sport/stat; "Delete a season" removes one.
 
 // Recompute a program's CAREER totals (all_time_players + active athletes) as the sum
 // of every player's season rows. Run after a season import so the totals shown on
