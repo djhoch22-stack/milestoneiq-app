@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { signOut, createProgram, seedDCPrograms, getMembers, updateMemberRole, removeMember, inviteMember, deleteMyAccount, updateProfile, getProgramOrder, deleteProgram, getPendingInvites, cancelInvite, getProgramCoaches, addProgramCoach, removeProgramCoach, sendAlerts, changePassword, sendInviteEmail, listPromoCodes, createPromoCode, setPromoActive, getPlayerSeasons as fetchPlayerSeasons, savePlayerSeason, deletePlayerSeason, replacePlayerSeasons, recomputeCareerFromSeasons, savePlayerGames, recomputeSeasonFromGames, getPlayerGames, replacePlayerSeasonRowsForSeason, getPlayerSeasonsForSeason, getAllPlayerSeasons, getAwards, withDerivedStats, saveAward, deleteAward, extractPdfStats, renamePlayer, deletePlayer, getReferralStats, supportChat, setImportedGradYears, listImportedSeasons, deleteProgramSeason } from "./supabase_client";
+import { signOut, createProgram, seedDCPrograms, getMembers, updateMemberRole, removeMember, inviteMember, deleteMyAccount, updateProfile, getProgramOrder, deleteProgram, getPendingInvites, cancelInvite, getProgramCoaches, addProgramCoach, removeProgramCoach, sendAlerts, changePassword, sendInviteEmail, listPromoCodes, createPromoCode, setPromoActive, getPlayerSeasons as fetchPlayerSeasons, savePlayerSeason, deletePlayerSeason, recomputeCareerFromSeasons, savePlayerGames, recomputeSeasonFromGames, getPlayerGames, replacePlayerSeasonRowsForSeason, getPlayerSeasonsForSeason, getAllPlayerSeasons, getAwards, withDerivedStats, saveAward, deleteAward, extractPdfStats, renamePlayer, deletePlayer, getReferralStats, supportChat, setImportedGradYears, listImportedSeasons, deleteProgramSeason } from "./supabase_client";
 import { SEED_SCHOOLS } from './seedData';
 import { ChoosePlan } from './Auth';
 import useIsMobile from './useIsMobile';
@@ -4133,17 +4133,26 @@ function ImportSeasons({ school, roster = [] }) {
       const rows = mergeSeasonRows(all);
       if (!rows.length) { setBusy(false); setMsg("No season rows found in those files."); return; }
       const players = new Set(rows.map((r) => r.player_name)).size;
-      const seasons = new Set(rows.map((r) => r.season)).size;
-      if (!window.confirm(`Import ${rows.length} player-season rows (${players} players, ${seasons} seasons)?\n\nThis REPLACES all existing season-by-season stats for ${school.name || "this program"}.`)) {
+      const seasonList = [...new Set(rows.map((r) => r.season))].sort();
+      if (!window.confirm(`Import ${rows.length} player-season rows (${players} players, ${seasonList.length} season${seasonList.length > 1 ? "s" : ""})?\n\nThis replaces the season-by-season stats for the season${seasonList.length > 1 ? "s" : ""} in your file (${seasonList.join(", ")}) for ${school.name || "this program"}. Every OTHER season is left untouched.`)) {
         setBusy(false); setMsg(""); return;
       }
       setMsg("Importing…");
-      const { data, error } = await replacePlayerSeasons(school.id, rows);
-      if (error) { setBusy(false); setMsg("Import failed: " + (error.message || error)); return; }
+      // Replace ONLY the seasons present in this upload — never the whole program. A workbook is often a
+      // PARTIAL history (a coach adding old seasons one file at a time); wiping every season on each upload
+      // erased everything but the last one added. Per-season replace keeps imports additive across seasons,
+      // for every sport and every stat category. To remove a season entirely, use "Delete a season".
+      let inserted = 0;
+      for (const s of seasonList) {
+        const seasonRows = rows.filter((r) => r.season === s);
+        const { data, error } = await replacePlayerSeasonRowsForSeason(school.id, s, seasonRows);
+        if (error) { setBusy(false); setMsg("Import failed: " + (error.message || error)); return; }
+        inserted += (data && data.inserted) || 0;
+      }
       // Roll the uploaded seasons up into career totals (Overview/Athletes/All-Time/Records/Milestones).
       await recomputeCareerFromSeasons(school.id);
       setBusy(false);
-      setMsg(`✓ Imported ${data.inserted} rows & updated career totals — refreshing…`);
+      setMsg(`✓ Imported ${inserted} rows across ${seasonList.length} season${seasonList.length > 1 ? "s" : ""} & updated career totals — refreshing…`);
       setTimeout(() => window.location.reload(), 1600); // auto-refresh so imported stats appear
     } catch (err) {
       setBusy(false); setMsg("Import error: " + (err && err.message ? err.message : String(err)));
