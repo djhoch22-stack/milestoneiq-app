@@ -4226,6 +4226,7 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
   // anchor stat. Rate leaderboards only count QUALIFIED careers (same minimums as the records).
   const RATE_DEFS = rateDefsFor(school?.sport);
   const SORT_OPTIONS = ALL_STATS.filter(s => !RATE_DEFS.some(d => d.name === s)); // percentages/rates excluded from the All-Time stat picker (they live on the Records tab)
+  const NAME_SORT = "Name (A–Z)"; // sentinel "stat": browse the whole roster alphabetically (no 0-filter) so any old player is findable
 
   const defaultStat = ALL_STATS.find(s => s === "Points") || ALL_STATS.find(s => s === "Completions") || ALL_STATS.find(s => s === "Rushing Yards") || ALL_STATS[0] || "Points";
   const [sortStat, setSortStat] = useState(defaultStat);
@@ -4290,6 +4291,7 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
 
   const effectiveIsActive = makeEffectiveIsActive(athletes);
   const rankFor = makeRankFor(roster);
+  const nameSort = sortStat === NAME_SORT; // browse-by-name mode: list everyone A–Z, no stat ranking
 
   // Ranked value for the selected category: a counting stat reads straight off the career stats;
   // a derived rate computes from them and requires the career qualifying volume (else null → hidden).
@@ -4316,8 +4318,12 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
       if (search && !p.name.toLowerCase().includes(search.toLowerCase())) return false;
       return true;
     })
-    .filter(p => lowerBetter ? valOf(p) != null : (valOf(p) || 0) > 0)
-    .sort((a,b) => lowerBetter ? (valOf(a) ?? Infinity) - (valOf(b) ?? Infinity) : (valOf(b)||0) - (valOf(a)||0));
+    // Browse-by-name and name searches show EVERY matching player (even a 0 in the current
+    // stat) so any old player is findable; the stat leaderboards still hide 0s.
+    .filter(p => (nameSort || search) ? true : (lowerBetter ? valOf(p) != null : (valOf(p) || 0) > 0))
+    .sort((a,b) => nameSort
+      ? String(a.name||"").localeCompare(String(b.name||""))
+      : lowerBetter ? (valOf(a) ?? Infinity) - (valOf(b) ?? Infinity) : (valOf(b)||0) - (valOf(a)||0));
 
   const maxVal = filtered.length ? (valOf(filtered[0]) ?? 1) : 1; // guard empty results — valOf(undefined) would crash the tab
   // Competition ranking for the # column: tied values share the best rank, then the next value skips
@@ -4355,8 +4361,9 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
         <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>{manageBtn}{addPlayerBtn}</div>
       </div>
       <div style={{display:"flex",gap:10,marginBottom:16,flexWrap:"wrap",alignItems:"center"}}>
-        <select value={sortStat} onChange={e=>{setSortStat(e.target.value);setPage(0);}}
+        <select value={sortStat} onChange={e=>{setSortStat(e.target.value);setPage(0);}} title="Rank the leaderboard by a stat — or pick Name (A–Z) to browse every player"
           style={{border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:13,fontWeight:600,background:"#fff",color:"#111"}}>
+          <option value={NAME_SORT}>{NAME_SORT}</option>
           {SORT_OPTIONS.map(s=><option key={s} value={s}>{s}</option>)}
         </select>
         {seasonOpts.length > 0 && (
@@ -4390,7 +4397,7 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
               <th style={{padding:"10px 16px",textAlign:"left",fontSize:11,fontWeight:700,color:"#6b7280",borderBottom:"1px solid #e5e7eb",width:36}}>#</th>
               <th style={{padding:"10px 16px",textAlign:"left",fontSize:11,fontWeight:700,color:"#6b7280",borderBottom:"1px solid #e5e7eb"}}>Player</th>
               <th style={{padding:"10px 16px",textAlign:"left",fontSize:11,fontWeight:700,color:"#6b7280",borderBottom:"1px solid #e5e7eb"}}>Years</th>
-              <th style={{padding:"10px 16px",textAlign:"right",fontSize:11,fontWeight:700,color:"#1a56db",borderBottom:"1px solid #e5e7eb"}}>{sortStat}</th>
+              <th style={{padding:"10px 16px",textAlign:"right",fontSize:11,fontWeight:700,color:"#1a56db",borderBottom:"1px solid #e5e7eb"}}>{nameSort ? "" : sortStat}</th>
               <th style={{padding:"10px 16px",borderBottom:"1px solid #e5e7eb",width:"28%"}}></th>
             </tr>
           </thead>
@@ -4399,7 +4406,7 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
               const rank = leaderRanks[page * PAGE_SIZE + i]; // competition rank (ties share, then skip)
               const val = valOf(p) ?? 0;
               // Bar = closeness to the leader. Ascending stats (ERA) invert: leader's (lowest) value over yours.
-              const barPct = lowerBetter ? (val > 0 ? Math.round((maxVal / val) * 100) : 100) : Math.round((val/maxVal)*100);
+              const barPct = (nameSort || maxVal <= 0) ? 0 : (lowerBetter ? (val > 0 ? Math.round((maxVal / val) * 100) : 100) : Math.round((val/maxVal)*100));
               const active = effectiveIsActive(p);
               return (
                 <tr key={p.id}
@@ -4407,7 +4414,7 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
                   style={{borderBottom:"1px solid #f9f7f4",background:i%2===0?"#fff":"#fafaf8",cursor:"pointer",transition:"background 0.1s"}}
                   onMouseEnter={e=>e.currentTarget.style.background="#f0f7ff"}
                   onMouseLeave={e=>e.currentTarget.style.background=i%2===0?"#fff":"#fafaf8"}>
-                  <td style={{padding:"9px 16px",color:"#9ca3af",fontWeight:700,fontSize:12}}>{rank}</td>
+                  <td style={{padding:"9px 16px",color:"#9ca3af",fontWeight:700,fontSize:12}}>{nameSort ? "" : rank}</td>
                   <td style={{padding:"9px 16px"}}>
                     <div style={{display:"flex",alignItems:"center",gap:6}}>
                       <span style={{fontWeight:600,color:"#111"}}>{p.name}</span>
@@ -4419,11 +4426,13 @@ function AllTimeTab({ roster, athletes = [], school, onUpdate, allSeasonRows = [
                   <td style={{padding:"9px 16px",color:"#9ca3af",fontSize:12,whiteSpace:"nowrap"}}>
                     {(() => { const sp = seasonSpan[(p.name||"").toLowerCase().trim()]; const fy = p.firstYear || sp?.first, ly = p.lastYear || sp?.last; return (fy && ly) ? (fy===ly ? fy : fy+" – "+ly) : p.gradYear ? "Class of "+p.gradYear : ""; })()}
                   </td>
-                  <td style={{padding:"9px 16px",textAlign:"right",fontWeight:700,color:"#111",fontSize:15}}>{rateDef ? fmtRateVal(rateDef.fmt, val) : val.toLocaleString()}</td>
+                  <td style={{padding:"9px 16px",textAlign:"right",fontWeight:700,color:"#111",fontSize:15}}>{nameSort ? "" : (rateDef ? fmtRateVal(rateDef.fmt, val) : val.toLocaleString())}</td>
                   <td style={{padding:"9px 16px 9px 0"}}>
+                    {!nameSort && (
                     <div style={{height:6,background:"#f0f0ee",borderRadius:3,overflow:"hidden"}}>
                       <div style={{width:barPct+"%",height:"100%",background:active?"#1a56db":"#94a3b8",borderRadius:3}} />
                     </div>
+                    )}
                   </td>
                 </tr>
               );
@@ -6368,7 +6377,7 @@ function SchoolDashboard({ school, allSchools = [], onBack, onUpdate, tier }) {
   const tabs = ["overview","athletes","milestones","alerts","records","all-time","seasons","hof","export"];
 
   return (
-    <div style={{ fontFamily:"Georgia, serif", minHeight:"100vh", background:"#f8f7f4" }}>
+    <div style={{ fontFamily:"Georgia, serif", minHeight:"100vh", background:"#f8f7f4", paddingBottom:88 }}>
       {showAddAthlete && <AddAthleteModal onClose={()=>setShowAddAthlete(false)} sport={school.sport} existingNames={[...(school.allTimeRoster||[]), ...(school.athletes||[])].map(p=>p.name)} onAdd={a=>{ const upd = withAddedPlayer(school, a); if (upd) onUpdate(upd); }} />}
       {showRecords && <RecordsModal school={school} onClose={()=>setShowRecords(false)} onSave={recs=>onUpdate({...school,records:recs})} />}
       {showRecMins && <RecordMinimumsModal school={school} onClose={()=>setShowRecMins(false)} onSave={mins=>onUpdate({...school, recordMins: mins})} />}
@@ -6407,7 +6416,7 @@ function SchoolDashboard({ school, allSchools = [], onBack, onUpdate, tier }) {
               style={{ background:"none",border:"none",borderBottom:activeTab===tab?"2px solid #1a56db":"2px solid transparent",
                 padding:"10px 16px",fontSize:13,fontWeight:activeTab===tab?700:400,whiteSpace:"nowrap",flexShrink:0,
                 color:activeTab===tab?"#1a56db":"#6b7280",cursor:"pointer",textTransform:"capitalize" }}>
-              {{"overview":"Overview","athletes":"Athletes","records":"Records","milestones":"Milestones","alerts":"Alerts","all-time":"All-Time","seasons":"Seasons","hof":"🏛️ HOF","export":"Export"}[tab]||tab}{tab==="alerts"&&totalAlertCount>0?` (${totalAlertCount})`:""}
+              {{"overview":"Overview","athletes":"Current Roster","records":"Records","milestones":"Milestones","alerts":"Alerts","all-time":"All-Time","seasons":"Seasons","hof":"🏛️ HOF","export":"Export"}[tab]||tab}{tab==="alerts"&&totalAlertCount>0?` (${totalAlertCount})`:""}
             </button>
           ))}
         </div>
@@ -6475,7 +6484,7 @@ function SchoolDashboard({ school, allSchools = [], onBack, onUpdate, tier }) {
               </div>
             )}
             <div style={{ display:"grid",gridTemplateColumns: isMobile ? "repeat(2,1fr)" : "repeat(4,1fr)",gap:12,marginBottom:20 }}>
-              {[["Athletes",school.athletes.filter(a=>a.isActive!==false).length,"👤"],["Active alerts",totalAlertCount,"🎯"],["Records on file",recordTotal,"📋"],["Sport",sport.label.split(" ")[0],sport.icon]].map(([label,val,icon])=>(
+              {[["Current Roster",school.athletes.filter(a=>a.isActive!==false).length,"👤"],["Active alerts",totalAlertCount,"🎯"],["Records on file",recordTotal,"📋"],["Sport",sport.label.split(" ")[0],sport.icon]].map(([label,val,icon])=>(
                 <div key={label} style={{ background:"#fff",borderRadius:12,padding:"16px 20px",border:"1px solid #e8e4dd" }}>
                   <div style={{ fontSize:22,marginBottom:4 }}>{icon}</div>
                   <div style={{ fontSize:26,fontWeight:700,color:"#111" }}>{val}</div>
@@ -6492,9 +6501,12 @@ function SchoolDashboard({ school, allSchools = [], onBack, onUpdate, tier }) {
           <div>
             <div style={{ display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16, flexWrap: isMobile ? "wrap" : "nowrap", gap: isMobile ? 10 : 0 }}>
               <div>
-                <h2 style={{ margin:0,fontSize:18,fontWeight:700,color:"#111" }}>Athletes</h2>
+                <h2 style={{ margin:0,fontSize:18,fontWeight:700,color:"#111" }}>Current Roster</h2>
                 <p style={{ margin:"4px 0 0",fontSize:13,color:"#6b7280" }}>
                   {school.athletes.filter(a=>a.isActive!==false).length} active · {school.athletes.filter(a=>a.isActive===false).length} inactive
+                </p>
+                <p style={{ margin:"3px 0 0",fontSize:12.5,color:"#9ca3af" }}>
+                  Looking for past players? They're on the <span onClick={()=>setActiveTab("all-time")} style={{ color:"#1a56db",cursor:"pointer",fontWeight:600 }}>All-Time tab →</span>
                 </p>
               </div>
               <div style={{ display:"flex",gap:8,alignItems:"center", flexWrap: isMobile ? "wrap" : "nowrap" }}>
